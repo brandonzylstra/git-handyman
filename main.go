@@ -8,26 +8,36 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/charmbracelet/huh"
+	"github.com/charmbracelet/lipgloss"
 )
 
-// ANSI color codes
-const (
-	RED     = "\033[31m"
-	GREEN   = "\033[32m"
-	YELLOW  = "\033[33m"
-	BLUE    = "\033[34m"
-	MAGENTA = "\033[35m"
-	CYAN    = "\033[36m"
-	RESET   = "\033[0m"
-)
+// Styles for consistent UI
+var (
+	titleStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#7D56F4")).
+			MarginLeft(2)
 
-// - ❌ Red: Error indicators
-// - ✅ Green: Success indicators
-// - 🟡 Yellow: Commit hashes and important values
-// - 🔷 Blue: Line numbers and supplementary info
-// - 📋 Magenta: Summary information
-// - 🔍 Cyan: Analysis phase
-// - 🔧 Cyan: Processing phase
+	errorStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#F25D94")).
+			Bold(true)
+
+	successStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#04B575")).
+			Bold(true)
+
+	warningStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#FFB347")).
+			Bold(true)
+
+	infoStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#7D56F4"))
+
+	subtleStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#6C7086"))
+)
 
 type ChangedLine struct {
 	LineNumber int
@@ -35,105 +45,189 @@ type ChangedLine struct {
 }
 
 type CommitInfo struct {
-	Hash    string
-	Subject string
-	Lines   []int
+	Hash              string
+	Subject           string
+	Lines             []int
+	HasConflictRisk   bool
+	ConflictReason    string
 }
 
-// The tool will exit with an error if:
-// - No filename is provided
-// - The specified file doesn't exist
-// - No changes are found in the file
-// - Git commands fail
-// - No commits can be identified for the changed lines
+type FixupWarning struct {
+	Count int
+}
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Printf("%sUsage: %s <filename>%s\n", RED, os.Args[0], RESET)
+		fmt.Println(errorStyle.Render("Usage: " + os.Args[0] + " <filename>"))
 		os.Exit(1)
 	}
 
 	filename := os.Args[1]
 
 	if _, failure := os.Stat(filename); os.IsNotExist(failure) {
-		fmt.Printf("%sError: %s does not exist%s\n", RED, filename, RESET)
+		fmt.Println(errorStyle.Render("Error: " + filename + " does not exist"))
 		os.Exit(1)
 	}
 
-	fmt.Printf("%s🔍 Analyzing changes...%s\n", CYAN, RESET)
+	fmt.Println(titleStyle.Render("🛠️  Git Handyman 🧰"))
+	fmt.Println(subtleStyle.Render("Let someone else handle your fixup chores\n"))
+
+	// Check for existing fixup commits
+	if err := checkExistingFixups(); err != nil {
+		fmt.Println(errorStyle.Render("Error checking for existing fixups: " + err.Error()))
+		os.Exit(1)
+	}
+
+	fmt.Println(infoStyle.Render("🔍 Analyzing changes in " + filename + "..."))
 
 	// Check if there are changes
 	if !hasChanges(filename) {
-		fmt.Printf("%sNo changes found in %s%s\n", YELLOW, filename, RESET)
+		fmt.Println(warningStyle.Render("No changes found in " + filename))
 		os.Exit(0)
 	}
 
 	// Get changed lines from diff
 	changedLines, failure := getChangedLines(filename)
 	if failure != nil {
-		fmt.Printf("%sError getting changed lines: %v%s\n", RED, failure, RESET)
+		fmt.Println(errorStyle.Render("Error getting changed lines: " + failure.Error()))
 		os.Exit(1)
 	}
 
 	if len(changedLines) == 0 {
-		fmt.Printf("%sNo changed lines found%s\n", YELLOW, RESET)
+		fmt.Println(warningStyle.Render("No changed lines found"))
 		os.Exit(0)
 	}
 
-	fmt.Printf("%sChanged lines: %s%s\n", BLUE, formatLines(changedLines), RESET)
+	fmt.Println(subtleStyle.Render("Changed lines: " + formatLines(changedLines)))
 
-	// Get commit info for each line
+	// Get commit info for each line with conflict analysis
 	commits, failure := getCommitsForLines(filename, changedLines)
 	if failure != nil {
-		fmt.Printf("%sError getting commit info: %v%s\n", RED, failure, RESET)
+		fmt.Println(errorStyle.Render("Error getting commit info: " + failure.Error()))
 		os.Exit(1)
 	}
 
 	if len(commits) == 0 {
-		fmt.Printf("%sNo commits found for changed lines%s\n", YELLOW, RESET)
+		fmt.Println(warningStyle.Render("No commits found for changed lines"))
 		os.Exit(0)
 	}
 
-	fmt.Printf("\n%s📋 Found changes affecting %d commit(s):%s\n", MAGENTA, len(commits), RESET)
+	fmt.Printf("\n%s\n", infoStyle.Render(fmt.Sprintf("📋 Found changes affecting %d commit(s):", len(commits))))
+	
+	hasConflicts := false
 	for _, commit := range commits {
-		fmt.Printf("  %s%s%s: %s %s(lines %s)%s\n",
-			YELLOW, commit.Hash[:8], RESET,
+		conflictIndicator := ""
+		if commit.HasConflictRisk {
+			conflictIndicator = warningStyle.Render(" ⚠️  ") + subtleStyle.Render("("+commit.ConflictReason+")")
+			hasConflicts = true
+		}
+		
+		fmt.Printf("  %s: %s %s%s\n",
+			warningStyle.Render(commit.Hash[:8]),
 			commit.Subject,
-			BLUE, formatLines(commit.Lines), RESET)
+			subtleStyle.Render("(lines "+formatLines(commit.Lines)+")"),
+			conflictIndicator)
+	}
+
+	if hasConflicts {
+		fmt.Printf("\n%s\n", warningStyle.Render("⚠️  Some fixup commits may have merge conflicts during rebase."))
+		
+		var proceed bool
+		form := huh.NewForm(
+			huh.NewGroup(
+				huh.NewConfirm().
+					Title("Do you want to proceed anyway?").
+					Description("You can resolve conflicts during the interactive rebase.").
+					Value(&proceed),
+			),
+		).WithTheme(huh.ThemeCharm())
+
+		if err := form.Run(); err != nil {
+			fmt.Println(errorStyle.Render("Error: " + err.Error()))
+			os.Exit(1)
+		}
+
+		if !proceed {
+			fmt.Println(subtleStyle.Render("Operation cancelled by user."))
+			os.Exit(0)
+		}
 	}
 
 	// Process each commit
 	for i, commit := range commits {
-		fmt.Printf("\n%s🔧 Creating fixup %d/%d for %s%s\n",
-			CYAN, i+1, len(commits), commit.Hash[:8], RESET)
-		fmt.Printf("  %sStaging lines: %s%s\n",
-			BLUE, formatLines(commit.Lines), RESET)
+		fmt.Printf("\n%s\n",
+			infoStyle.Render(fmt.Sprintf("🔧 Creating fixup %d/%d for %s", i+1, len(commits), commit.Hash[:8])))
+		fmt.Println(subtleStyle.Render("  Staging lines: " + formatLines(commit.Lines)))
 
 		// Stage the specific lines for this commit using git add -p with automation
 		if failure := stageLines(filename, commit.Lines); failure != nil {
-			fmt.Printf("  %s✗ Failed to stage lines: %v%s\n", RED, failure, RESET)
+			fmt.Println(errorStyle.Render("  ✗ Failed to stage lines: " + failure.Error()))
 			os.Exit(1)
 		}
 
 		// Create fixup commit
 		if failure := createFixupCommit(commit.Hash); failure != nil {
-			fmt.Printf("  %s✗ Failed to create fixup commit: %v%s\n", RED, failure, RESET)
+			fmt.Println(errorStyle.Render("  ✗ Failed to create fixup commit: " + failure.Error()))
 			os.Exit(1)
 		}
 
-		fmt.Printf("  %s✓ Created fixup commit%s\n", GREEN, RESET)
+		fmt.Println(successStyle.Render("  ✓ Created fixup commit"))
 	}
 
-	fmt.Printf("\n%s🎉 All fixup commits created!%s\n", GREEN, RESET)
+	fmt.Printf("\n%s\n", successStyle.Render("🎉 All fixup commits created!"))
 
 	// Show rebase command
 	if len(commits) > 0 {
 		parentCommit, failure := getParentCommit(commits[0].Hash)
 		if failure == nil && parentCommit != "" {
-			fmt.Printf("\n%sTo apply them:%s\n", CYAN, RESET)
-			fmt.Printf("%sgit rebase -i --autosquash %s%s\n", YELLOW, parentCommit, RESET)
+			fmt.Printf("\n%s\n", infoStyle.Render("To apply them:"))
+			fmt.Println(warningStyle.Render("git rebase -i --autosquash " + parentCommit))
 		}
 	}
+}
+
+func checkExistingFixups() error {
+	// Get list of commits with fixup in the subject
+	command := exec.Command("git", "log", "--oneline", "--grep=^fixup!", "--grep=^squash!", "-E")
+	output, err := command.Output()
+	if err != nil {
+		// If git log fails, just continue (might be empty repo, etc.)
+		return nil
+	}
+
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(lines) == 1 && lines[0] == "" {
+		// No fixup commits found
+		return nil
+	}
+
+	count := len(lines)
+	fmt.Printf("\n%s\n", warningStyle.Render("⚠️  Warning: Existing Fixup Commits Detected"))
+	fmt.Printf("%s\n", subtleStyle.Render(fmt.Sprintf("There are already %d fixup commits in this repo.", count)))
+	fmt.Printf("%s\n\n", subtleStyle.Render("These are likely to create merge conflicts that will make rebasing unnecessarily complicated."))
+
+	var proceed bool
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewConfirm().
+				Title("Would you like to stop and deal with those before creating new fixup commits?").
+				Description("Choose 'Yes' to abort and handle existing fixups first, or 'No' to proceed anyway.").
+				Value(&proceed),
+		),
+	).WithTheme(huh.ThemeCharm())
+
+	if err := form.Run(); err != nil {
+		return err
+	}
+
+	if proceed {
+		fmt.Println(subtleStyle.Render("Operation aborted. Please handle existing fixup commits first."))
+		fmt.Println(infoStyle.Render("Suggestion: Run 'git rebase -i --autosquash <base-commit>' to apply existing fixups."))
+		os.Exit(0)
+	}
+
+	fmt.Println(subtleStyle.Render("Proceeding with new fixup commits...\n"))
+	return nil
 }
 
 func hasChanges(filename string) bool {
@@ -224,17 +318,60 @@ func getCommitsForLines(filename string, lines []int) ([]CommitInfo, error) {
 		}
 	}
 
-	// Create result slice
+	// Create result slice with conflict analysis
 	var commits []CommitInfo
 	for _, commitHash := range seenCommits {
-		commits = append(commits, CommitInfo{
+		commit := CommitInfo{
 			Hash:    commitHash,
 			Subject: commitToSubject[commitHash],
 			Lines:   commitToLines[commitHash],
-		})
+		}
+
+		// Analyze potential conflicts
+		hasConflict, reason := analyzeConflictRisk(filename, commitHash, commitToLines[commitHash])
+		commit.HasConflictRisk = hasConflict
+		commit.ConflictReason = reason
+
+		commits = append(commits, commit)
 	}
 
 	return commits, nil
+}
+
+func analyzeConflictRisk(filename string, commitHash string, lines []int) (bool, string) {
+	// Check if there have been changes to the same lines since this commit
+	for _, lineNum := range lines {
+		// Get the commit history for this specific line since the target commit
+		command := exec.Command("git", "log", "--format=%H", fmt.Sprintf("%s..HEAD", commitHash), "-L", fmt.Sprintf("%d,%d:%s", lineNum, lineNum, filename))
+		output, err := command.Output()
+		if err != nil {
+			continue
+		}
+
+		commits := strings.Fields(strings.TrimSpace(string(output)))
+		if len(commits) > 0 {
+			return true, "line modified since original commit"
+		}
+	}
+
+	// Check if the target commit is very recent (potential for context conflicts)
+	command := exec.Command("git", "rev-list", "--count", fmt.Sprintf("%s..HEAD", commitHash))
+	output, err := command.Output()
+	if err == nil {
+		count, err := strconv.Atoi(strings.TrimSpace(string(output)))
+		if err == nil && count > 20 {
+			return true, "commit is distant, context may have changed"
+		}
+	}
+
+	// Check if there are merge commits between target commit and HEAD
+	command = exec.Command("git", "rev-list", "--merges", fmt.Sprintf("%s..HEAD", commitHash))
+	output, err = command.Output()
+	if err == nil && strings.TrimSpace(string(output)) != "" {
+		return true, "merge commits present, potential context conflicts"
+	}
+
+	return false, ""
 }
 
 func stageLines(filename string, targetLines []int) error {
