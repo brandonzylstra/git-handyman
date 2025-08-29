@@ -1,0 +1,9 @@
+
+# macOS artifacts
+.DS_Store
+
+# compiled executable:
+git-handyman*
+
+# LLMs insist on giving feedback in the form of files, despite instructions to NEVER do that, so I've asked them to put it here:
+docs/.llm/*
