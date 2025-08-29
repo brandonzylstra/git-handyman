@@ -47,6 +47,21 @@ build-darwin:
 test:
 	$(GOTEST) -v ./...
 
+# Run unit tests only
+.PHONY: test-unit
+test-unit:
+	$(GOTEST) -v . -run "^Test.*[^Integration]$$"
+
+# Run integration tests only  
+.PHONY: test-integration
+test-integration:
+	$(GOTEST) -v . -run "TestIntegration"
+
+# Run tests in short mode (skip performance tests)
+.PHONY: test-short
+test-short:
+	$(GOTEST) -v -short ./...
+
 # Run tests with coverage
 .PHONY: test-coverage
 test-coverage:
@@ -64,6 +79,12 @@ clean:
 	rm -f $(BINARY_NAME)-darwin
 	rm -f coverage.out
 	rm -f coverage.html
+
+# Clean test artifacts and scenarios
+.PHONY: clean-tests
+clean-tests:
+	rm -rf tests/scenarios/*
+	rm -f coverage.out coverage.html
 
 # Install dependencies
 .PHONY: deps
@@ -146,9 +167,13 @@ help:
 	@echo "  build-linux    - Build for Linux"
 	@echo "  build-windows  - Build for Windows"
 	@echo "  build-darwin   - Build for macOS"
-	@echo "  test           - Run tests"
+	@echo "  test           - Run all tests"
+	@echo "  test-unit      - Run unit tests only"
+	@echo "  test-integration - Run integration tests only"
+	@echo "  test-short     - Run tests in short mode (skip performance tests)"
 	@echo "  test-coverage  - Run tests with coverage report"
 	@echo "  clean          - Clean build artifacts"
+	@echo "  clean-tests    - Clean test artifacts and scenarios"
 	@echo "  deps           - Install dependencies"
 	@echo "  deps-update    - Update dependencies"
 	@echo "  fmt            - Format code"

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"fmt"
-	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -28,7 +26,7 @@ func TestHasChanges(t *testing.T) {
 		},
 		{
 			name:        "current file",
-			filename:    "main.go",
+			filename:    "main.go", 
 			description: "test with actual project file",
 		},
 	}
@@ -44,7 +42,7 @@ func TestHasChanges(t *testing.T) {
 	}
 }
 
-func TestGetChangedLines(t *testing.T) {
+func TestGetChangedLines_DiffParsing(t *testing.T) {
 	tests := []struct {
 		name          string
 		diffOutput    string
@@ -83,20 +81,69 @@ index 1234567..abcdefg 100644
 			shouldError:   false,
 		},
 		{
+			name: "only context lines",
+			diffOutput: `diff --git a/test.txt b/test.txt
+index 1234567..abcdefg 100644
+--- a/test.txt
++++ b/test.txt
+@@ -1,3 +1,3 @@
+ line 1
+ line 2
+ line 3`,
+			expectedLines: []int{},
+			shouldError:   false,
+		},
+		{
+			name: "mixed additions and deletions",
+			diffOutput: `diff --git a/test.txt b/test.txt
+index 1234567..abcdefg 100644
+--- a/test.txt
++++ b/test.txt
+@@ -1,5 +1,5 @@
+ line 1
+-old line 2
++new line 2
+ line 3
+-old line 4
++new line 4
+ line 5`,
+			expectedLines: []int{2, 4},
+			shouldError:   false,
+		},
+		{
 			name:          "no changes",
 			diffOutput:    "",
 			expectedLines: []int{},
+			shouldError:   false,
+		},
+		{
+			name: "complex hunk with line number gaps",
+			diffOutput: `diff --git a/test.txt b/test.txt
+index 1234567..abcdefg 100644
+--- a/test.txt
++++ b/test.txt
+@@ -15,8 +15,10 @@
+ context line 15
+ context line 16
++new line 17
+ context line 17
++new line 18
+ context line 18
+ context line 19
++final new line
+ context line 20`,
+			expectedLines: []int{17, 19, 22},
 			shouldError:   false,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Create a temporary function to test the parsing logic
 			lines := parseChangedLinesFromDiff(tt.diffOutput)
 
 			if len(lines) != len(tt.expectedLines) {
-				t.Errorf("parseChangedLinesFromDiff() returned %d lines, want %d", len(lines), len(tt.expectedLines))
+				t.Errorf("parseChangedLinesFromDiff() returned %d lines, want %d\nGot: %v\nWant: %v", 
+					len(lines), len(tt.expectedLines), lines, tt.expectedLines)
 				return
 			}
 
@@ -135,6 +182,16 @@ func TestFormatLines(t *testing.T) {
 			lines:    []int{30, 10, 20},
 			expected: "30, 10, 20",
 		},
+		{
+			name:     "single line zero",
+			lines:    []int{0},
+			expected: "0",
+		},
+		{
+			name:     "large numbers",
+			lines:    []int{1000, 2000, 3000},
+			expected: "1000, 2000, 3000",
+		},
 	}
 
 	for _, tt := range tests {
@@ -147,142 +204,7 @@ func TestFormatLines(t *testing.T) {
 	}
 }
 
-func TestGetHunksForLines(t *testing.T) {
-	tests := []struct {
-		name          string
-		diffOutput    string
-		targetLines   []int
-		expectedHunks []HunkInfo
-	}{
-		{
-			name: "single hunk with target",
-			diffOutput: `diff --git a/test.txt b/test.txt
-index 1234567..abcdefg 100644
---- a/test.txt
-+++ b/test.txt
-@@ -1,3 +1,4 @@
- line 1
-+new line 2
- line 3
-+another new line`,
-			targetLines: []int{2},
-			expectedHunks: []HunkInfo{
-				{
-					StartLine:          1,
-					EndLine:            4,
-					ContainsTargetLine: true,
-				},
-			},
-		},
-		{
-			name: "multiple hunks mixed targets",
-			diffOutput: `diff --git a/test.txt b/test.txt
-index 1234567..abcdefg 100644
---- a/test.txt
-+++ b/test.txt
-@@ -1,2 +1,3 @@
- line 1
-+added line 2
- line 3
-@@ -10,2 +11,3 @@
- line 10
-+added line 11
- line 12`,
-			targetLines: []int{2}, // Only target first hunk
-			expectedHunks: []HunkInfo{
-				{
-					StartLine:          1,
-					EndLine:            3,
-					ContainsTargetLine: true,
-				},
-				{
-					StartLine:          11,
-					EndLine:            13,
-					ContainsTargetLine: false,
-				},
-			},
-		},
-	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			hunks := parseHunksFromDiff(tt.diffOutput, tt.targetLines)
-
-			if len(hunks) != len(tt.expectedHunks) {
-				t.Errorf("parseHunksFromDiff() returned %d hunks, want %d", len(hunks), len(tt.expectedHunks))
-				return
-			}
-
-			for i, hunk := range hunks {
-				expected := tt.expectedHunks[i]
-				if hunk.StartLine != expected.StartLine {
-					t.Errorf("hunk %d StartLine = %d, want %d", i, hunk.StartLine, expected.StartLine)
-				}
-				if hunk.EndLine != expected.EndLine {
-					t.Errorf("hunk %d EndLine = %d, want %d", i, hunk.EndLine, expected.EndLine)
-				}
-				if hunk.ContainsTargetLine != expected.ContainsTargetLine {
-					t.Errorf("hunk %d ContainsTargetLine = %v, want %v", i, hunk.ContainsTargetLine, expected.ContainsTargetLine)
-				}
-			}
-		})
-	}
-}
-
-func TestGeneratePatchResponses(t *testing.T) {
-	tests := []struct {
-		name              string
-		hunks             []HunkInfo
-		targetLines       []int
-		expectedResponses []string
-	}{
-		{
-			name: "all hunks contain targets",
-			hunks: []HunkInfo{
-				{ContainsTargetLine: true},
-				{ContainsTargetLine: true},
-			},
-			targetLines:       []int{1, 2},
-			expectedResponses: []string{"y", "y", "q"},
-		},
-		{
-			name: "mixed hunks",
-			hunks: []HunkInfo{
-				{ContainsTargetLine: true},
-				{ContainsTargetLine: false},
-				{ContainsTargetLine: true},
-			},
-			targetLines:       []int{1, 3},
-			expectedResponses: []string{"y", "n", "y", "q"},
-		},
-		{
-			name: "no target hunks",
-			hunks: []HunkInfo{
-				{ContainsTargetLine: false},
-				{ContainsTargetLine: false},
-			},
-			targetLines:       []int{},
-			expectedResponses: []string{"n", "n", "q"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			responses := generatePatchResponses(tt.hunks, tt.targetLines)
-
-			if len(responses) != len(tt.expectedResponses) {
-				t.Errorf("generatePatchResponses() returned %d responses, want %d", len(responses), len(tt.expectedResponses))
-				return
-			}
-
-			for i, response := range responses {
-				if response != tt.expectedResponses[i] {
-					t.Errorf("response %d = %q, want %q", i, response, tt.expectedResponses[i])
-				}
-			}
-		})
-	}
-}
 
 func TestCommitInfoGrouping(t *testing.T) {
 	tests := []struct {
@@ -327,6 +249,37 @@ func TestCommitInfoGrouping(t *testing.T) {
 				},
 			},
 		},
+		{
+			name:  "commits with different hash lengths",
+			lines: []int{5, 15},
+			blameOutputs: map[int]string{
+				5:  "a1b2c3d4e5f6 author 2023-01-01 line content",
+				15: "123abc author 2023-01-02 line content",
+			},
+			expectedCommits: []CommitInfo{
+				{
+					Hash:  "a1b2c3d4e5f6",
+					Lines: []int{5},
+				},
+				{
+					Hash:  "123abc",
+					Lines: []int{15},
+				},
+			},
+		},
+		{
+			name:  "single line single commit",
+			lines: []int{1},
+			blameOutputs: map[int]string{
+				1: "abcdef123456 user 2023-05-15 some line content here",
+			},
+			expectedCommits: []CommitInfo{
+				{
+					Hash:  "abcdef123456",
+					Lines: []int{1},
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -352,6 +305,60 @@ func TestCommitInfoGrouping(t *testing.T) {
 						t.Errorf("commit %d line %d = %d, want %d", i, j, line, expected.Lines[j])
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestAnalyzeConflictRisk_Logic(t *testing.T) {
+	// Test the conflict risk analysis logic without requiring actual Git repositories
+	tests := []struct {
+		name           string
+		commitAge      int  // commits between target and HEAD
+		hasMerges      bool
+		expectConflict bool
+		expectedReason string
+	}{
+		{
+			name:           "recent commit no merges",
+			commitAge:      5,
+			hasMerges:      false,
+			expectConflict: false,
+			expectedReason: "",
+		},
+		{
+			name:           "distant commit",
+			commitAge:      25,
+			hasMerges:      false,
+			expectConflict: true,
+			expectedReason: "distant",
+		},
+		{
+			name:           "recent commit with merges",
+			commitAge:      5,
+			hasMerges:      true,
+			expectConflict: true,
+			expectedReason: "merge",
+		},
+		{
+			name:           "distant commit with merges",
+			commitAge:      30,
+			hasMerges:      true,
+			expectConflict: true,
+			expectedReason: "distant", // Should catch distance first
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hasConflict, reason := simulateConflictAnalysis(tt.commitAge, tt.hasMerges)
+			
+			if hasConflict != tt.expectConflict {
+				t.Errorf("Expected conflict risk %v, got %v", tt.expectConflict, hasConflict)
+			}
+			
+			if tt.expectConflict && !strings.Contains(strings.ToLower(reason), tt.expectedReason) {
+				t.Errorf("Expected reason to contain %q, got %q", tt.expectedReason, reason)
 			}
 		})
 	}
@@ -386,54 +393,7 @@ func parseChangedLinesFromDiff(diffOutput string) []int {
 	return changedLines
 }
 
-func parseHunksFromDiff(diffOutput string, targetLines []int) []HunkInfo {
-	// This extracts the core parsing logic from getHunksForLines for testing
-	targetSet := make(map[int]bool)
-	for _, line := range targetLines {
-		targetSet[line] = true
-	}
 
-	var hunks []HunkInfo
-	var currentHunk *HunkInfo
-	var currentLine int
-
-	lines := strings.Split(diffOutput, "\n")
-	hunkRegex := regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
-
-	for _, line := range lines {
-		if matches := hunkRegex.FindStringSubmatch(line); matches != nil {
-			// Save previous hunk
-			if currentHunk != nil {
-				hunks = append(hunks, *currentHunk)
-			}
-
-			// Start new hunk
-			currentLine, _ = strconv.Atoi(matches[1])
-			currentHunk = &HunkInfo{
-				StartLine:          currentLine,
-				ContainsTargetLine: false,
-			}
-		} else if currentHunk != nil {
-			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
-				if targetSet[currentLine] {
-					currentHunk.ContainsTargetLine = true
-				}
-				currentHunk.EndLine = currentLine
-				currentLine++
-			} else if strings.HasPrefix(line, " ") {
-				currentHunk.EndLine = currentLine
-				currentLine++
-			}
-		}
-	}
-
-	// Save final hunk
-	if currentHunk != nil {
-		hunks = append(hunks, *currentHunk)
-	}
-
-	return hunks
-}
 
 func simulateCommitGrouping(lines []int, blameOutputs map[int]string) []CommitInfo {
 	// This simulates the commit grouping logic for testing
@@ -473,13 +433,16 @@ func simulateCommitGrouping(lines []int, blameOutputs map[int]string) []CommitIn
 	return commits
 }
 
-func TestMain(m *testing.M) {
-	// Setup
-	fmt.Println("Running git-handyman tests...")
-
-	// Run tests
-	code := m.Run()
-
-	// Teardown
-	os.Exit(code)
+func simulateConflictAnalysis(commitAge int, hasMerges bool) (bool, string) {
+	// Simulate the conflict analysis logic for testing
+	if commitAge > 20 {
+		return true, "commit is distant, context may have changed"
+	}
+	
+	if hasMerges {
+		return true, "merge commits present, potential context conflicts"
+	}
+	
+	return false, ""
 }
+

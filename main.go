@@ -288,8 +288,13 @@ func getCommitsForLines(filename string, lines []int) ([]CommitInfo, error) {
 		}
 
 		commitHash := parts[0]
-		if strings.HasPrefix(commitHash, "00000000") || strings.HasPrefix(commitHash, "^") {
+		if strings.HasPrefix(commitHash, "00000000") {
 			continue
+		}
+		
+		// Strip ^ prefix if present (indicates initial commit)
+		if strings.HasPrefix(commitHash, "^") {
+			commitHash = commitHash[1:]
 		}
 
 		lineToCommit[lineNum] = commitHash
@@ -375,109 +380,95 @@ func analyzeConflictRisk(filename string, commitHash string, lines []int) (bool,
 }
 
 func stageLines(filename string, targetLines []int) error {
+	// Validate input
+	if len(targetLines) == 0 {
+		return fmt.Errorf("no target lines specified")
+	}
+
 	// Reset staging area first
 	command := exec.Command("git", "reset", "HEAD", filename)
 	command.Run()
 
-	// Get the diff hunks and determine which ones contain our target lines
-	hunks, failure := getHunksForLines(filename, targetLines)
-	if failure != nil {
-		return fmt.Errorf("failed to analyze hunks: %v", failure)
+	// Get current file content and original content
+	currentContent, err := os.ReadFile(filename)
+	if err != nil {
+		return fmt.Errorf("failed to read current file: %v", err)
 	}
 
-	// Use git add -p with automated responses for each hunk
-	responses := generatePatchResponses(hunks, targetLines)
-
-	if len(responses) == 0 {
-		return fmt.Errorf("no hunks found for target lines")
+	// Get the original file content from HEAD
+	command = exec.Command("git", "show", "HEAD:"+filename)
+	originalContent, err := command.Output()
+	if err != nil {
+		return fmt.Errorf("failed to get original file content: %v", err)
 	}
 
-	// Stage using git add -p with automated responses
-	command = exec.Command("git", "add", "-p", filename)
-	command.Stdin = strings.NewReader(strings.Join(responses, "\n") + "\n")
-
-	// Suppress stdout since we don't want to see the interactive prompts
-	command.Stdout = nil
-	command.Stderr = nil
-
-	return command.Run()
-}
-
-type HunkInfo struct {
-	StartLine          int
-	EndLine            int
-	ContainsTargetLine bool
-}
-
-func getHunksForLines(filename string, targetLines []int) ([]HunkInfo, error) {
-	command := exec.Command("git", "diff", filename)
-	output, failure := command.Output()
-	if failure != nil {
-		return nil, failure
+	// Check if there are any changes at all
+	if string(currentContent) == string(originalContent) {
+		return fmt.Errorf("no changes detected in file")
 	}
 
+	// Create target set for quick lookup
 	targetSet := make(map[int]bool)
 	for _, line := range targetLines {
 		targetSet[line] = true
 	}
 
-	var hunks []HunkInfo
-	var currentHunk *HunkInfo
-	var currentLine int
+	// Parse current and original content into lines
+	currentLines := strings.Split(string(currentContent), "\n")
+	originalLines := strings.Split(string(originalContent), "\n")
 
-	scanner := bufio.NewScanner(strings.NewReader(string(output)))
-	hunkRegex := regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
-
-	for scanner.Scan() {
-		line := scanner.Text()
-
-		if matches := hunkRegex.FindStringSubmatch(line); matches != nil {
-			// Save previous hunk
-			if currentHunk != nil {
-				hunks = append(hunks, *currentHunk)
-			}
-
-			// Start new hunk
-			currentLine, _ = strconv.Atoi(matches[1])
-			currentHunk = &HunkInfo{
-				StartLine:          currentLine,
-				ContainsTargetLine: false,
-			}
-		} else if currentHunk != nil {
-			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
-				if targetSet[currentLine] {
-					currentHunk.ContainsTargetLine = true
-				}
-				currentHunk.EndLine = currentLine
-				currentLine++
-			} else if strings.HasPrefix(line, " ") {
-				currentHunk.EndLine = currentLine
-				currentLine++
-			}
-		}
-	}
-
-	// Save final hunk
-	if currentHunk != nil {
-		hunks = append(hunks, *currentHunk)
-	}
-
-	return hunks, nil
-}
-
-func generatePatchResponses(hunks []HunkInfo, targetLines []int) []string {
-	var responses []string
-
-	for _, hunk := range hunks {
-		if hunk.ContainsTargetLine {
-			responses = append(responses, "y") // Stage this hunk
+	// Create a version with only target line changes
+	var selectiveLines []string
+	
+	// Start with the original content
+	for i, originalLine := range originalLines {
+		lineNum := i + 1
+		if lineNum <= len(currentLines) && targetSet[lineNum] {
+			// Use the modified line for target lines
+			selectiveLines = append(selectiveLines, currentLines[i])
 		} else {
-			responses = append(responses, "n") // Skip this hunk
+			// Use the original line for non-target lines
+			selectiveLines = append(selectiveLines, originalLine)
 		}
 	}
 
-	responses = append(responses, "q") // Quit when done
-	return responses
+	// Handle any additional lines beyond the original file length
+	if len(currentLines) > len(originalLines) {
+		for i := len(originalLines); i < len(currentLines); i++ {
+			lineNum := i + 1
+			if targetSet[lineNum] {
+				selectiveLines = append(selectiveLines, currentLines[i])
+			}
+		}
+	}
+
+	// Write the selective version to a temporary file
+	tmpFile := filename + ".tmp-staging"
+	selectiveContent := strings.Join(selectiveLines, "\n")
+	if err := os.WriteFile(tmpFile, []byte(selectiveContent), 0644); err != nil {
+		return fmt.Errorf("failed to write temporary file: %v", err)
+	}
+	defer os.Remove(tmpFile)
+
+	// Replace working file with selective version, stage it, then restore working file
+	if err := os.Rename(tmpFile, filename); err != nil {
+		return fmt.Errorf("failed to replace file with selective version: %v", err)
+	}
+
+	// Stage the selective version
+	command = exec.Command("git", "add", filename)
+	if err := command.Run(); err != nil {
+		// Restore the original working file
+		os.WriteFile(filename, currentContent, 0644)
+		return fmt.Errorf("failed to stage selective changes: %v", err)
+	}
+
+	// Restore the original working file
+	if err := os.WriteFile(filename, currentContent, 0644); err != nil {
+		return fmt.Errorf("failed to restore working file: %v", err)
+	}
+
+	return nil
 }
 
 func createFixupCommit(commitHash string) error {

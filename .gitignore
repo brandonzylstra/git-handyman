@@ -7,3 +7,6 @@ git-handyman*
 
 # LLMs insist on giving feedback in the form of files, despite instructions to NEVER do that, so I've asked them to put it here:
 docs/.llm/*
+
+# Test scenarios - isolated Git repositories for testing
+tests/scenarios/*
